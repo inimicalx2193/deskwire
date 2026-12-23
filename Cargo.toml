@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["core", "host", "testclient", "mac"]
+
+[profile.release]
+debug = 1
+
+# Tests push whole frames through the codec, which is slow without this.
+[profile.dev]
+opt-level = 2

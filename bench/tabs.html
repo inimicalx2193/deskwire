@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- Switches between very different full pages, like browser tabs. Switches
+     happen on whole multiples of 1.5 s of wall-clock time, so a client on the
+     same computer can tell how late each one is shown. -->
+<meta charset="utf-8">
+<style>
+  body { margin: 0; overflow: hidden; font: 15px sans-serif; }
+  .p { position: absolute; inset: 0; visibility: hidden; padding: 30px; }
+  .on { visibility: visible; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+</style>
+<div class="p" id="photo"><canvas></canvas></div>
+<div class="p" style="background:#fff;color:#222"></div>
+<div class="p" style="background:#0d1117;color:#c9d1d9;font-family:monospace"></div>
+<script>
+const pages = [...document.querySelectorAll('.p')];
+const c = document.querySelector('canvas'), g = c.getContext('2d');
+c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
+let s = 7; const r = () => (s = s * 16807 % 2147483647) / 2147483647;
+for (let y = 0; y < c.height; y += 30) for (let x = -(y / 30 % 2) * 40; x < c.width; x += 80) {
+  g.fillStyle = `rgb(${120 + r() * 80},${50 + r() * 40},${35 + r() * 30})`; g.fillRect(x, y, 77, 27);
+}
+const d = g.getImageData(0, 0, c.width, c.height);
+for (let i = 0; i < d.data.length; i += 4) { const n = r() * 50 - 25; d.data[i] += n; d.data[i + 1] += n; d.data[i + 2] += n; }
+g.putImageData(d, 0, 0);
+for (const p of pages.slice(1)) for (let i = 0; i < 60; i++) {
+  const e = document.createElement('div'); e.style.lineHeight = '22px';
+  e.textContent = Array.from({ length: 18 }, () => Math.floor(r() * 1e9).toString(36)).join(' '); p.append(e);
+}
+const every = 1500; let n = -1;
+(function next() {
+  pages.forEach((p, i) => p.classList.toggle('on', i === (n + 3) % 3)); n++;
+  setTimeout(next, every - Date.now() % every);
+})();
+</script>

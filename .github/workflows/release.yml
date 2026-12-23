@@ -1,0 +1,82 @@
+# Builds the Windows installer and the Mac disk image. A tag such as v0.1.0
+# also makes a draft release with both, to check before publishing it.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST: "1.100.1"
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    env:
+      TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+      CARGO_TARGET_DIR: C:\t
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install $env:TOOLCHAIN --profile minimal --no-self-update
+      - name: Test
+        run: cargo "+$env:TOOLCHAIN" test --locked -p deskwire-core -p deskwire-host
+      - name: Build
+        run: cargo "+$env:TOOLCHAIN" build --release --locked -p deskwire-host
+      - name: Make the installer
+        run: |
+          $version = [regex]::Match((Get-Content host/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "the tag does not match version $version" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DExe=C:\t\release\deskwire-app.exe" installer\deskwire.iss
+          if ($LASTEXITCODE) { throw 'the installer was not made' }
+      - name: Try the installer
+        run: installer\test-setup.ps1 -Setup dist\Deskwire-Setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/Deskwire-Setup.exe
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          rustup default "$RUST"
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        run: UNIVERSAL=1 bash mac/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: dist/Deskwire.dmg
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum Deskwire-Setup.exe Deskwire.dmg > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Deskwire ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/release-notes.md files/Deskwire-Setup.exe files/Deskwire.dmg files/SHA256SUMS.txt
