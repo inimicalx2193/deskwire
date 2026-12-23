@@ -5,7 +5,7 @@ use deskwire_core::{
     canvas::Canvas,
     files::{size_text, Event, Inbox, Outbox, Sent, HELLO},
     secure::{connect, Identity, Key, Receiver, Sender},
-    wire::{bad, ClipJoin, Msg, Result},
+    wire::{bad, ClipJoin, Msg, Result, NOTICES},
 };
 use objc2::{rc::Retained, runtime::AnyObject, AnyThread};
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
@@ -94,6 +94,7 @@ pub fn run(me: Identity, addr: String, host: Key, received: PathBuf) {
             f.close();
         }
         app::copy_disconnected();
+        app::set_blocked(0);
         if wanted() {
             let why = r.err().map_or(String::new(), |e| format!(" ({e})"));
             app::set_status(false, format!("Reconnecting to {addr}{why}"));
@@ -138,6 +139,7 @@ fn session(tx: Sender, mut rx: Receiver, addr: &str, inbox: &Arc<Mutex<Inbox>>) 
     let files = Arc::new(Outbox::default());
     *FILES.lock().unwrap() = Some(files.clone());
     let _ = out.send(Msg::Ping(HELLO));
+    let _ = out.send(Msg::Ping(NOTICES));
     let (f, o) = (files.clone(), out.clone());
     thread::spawn(move || {
         f.run(|m| drop(o.send(m)), |r| match r {
@@ -205,6 +207,7 @@ fn read_loop(rx: &mut Receiver, out: &mpsc::Sender<Msg>, files: &Outbox, to_inbo
                     app::set_clipboard(text);
                 }
             }
+            Msg::Blocked(why) => app::set_blocked(why),
             Msg::FilesOk => files.ready(),
             Msg::FileAck(n) => files.confirmed(n),
             m @ (Msg::FilesStart { .. } | Msg::FileEntry { .. } | Msg::FileData(_) | Msg::FilesEnd(_) | Msg::FilesTooBig(_)) => {

@@ -4,6 +4,7 @@
 //! deskwire-test run ADDR LABEL SECONDS [Mbit/s limit]
 //! deskwire-test get ADDR FOLDER [Mbit/s limit]   (waits for files copied on the host)
 //! deskwire-test put ADDR PATH   (copies files to the host)
+//! deskwire-test watch ADDR SECONDS   (prints when Windows ignores input)
 //! deskwire-test hold ADDR      (holds F24 down until disconnected)
 //! deskwire-test input ADDR     (moves the pointer, presses F24, copies text)
 
@@ -17,7 +18,7 @@ use deskwire_core::{
     files::{Event, Inbox, Outbox, Sent, HELLO},
     secure::{connect, pair, Identity, Receiver, Sender},
     segments::seg_bytes,
-    wire::{bad, clip_messages, ClipJoin, Frame, Msg, Result},
+    wire::{bad, clip_messages, ClipJoin, Frame, Msg, Result, NOTICES},
 };
 use std::{
     net::{Shutdown, TcpStream},
@@ -371,6 +372,25 @@ fn put(me: &Identity, addr: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn watch(me: &Identity, addr: &str, seconds: u64) -> Result<()> {
+    let (tx, mut rx, _) = open(me, addr)?;
+    let send = |m: Msg| tx.lock().unwrap().send(&m);
+    let (start, mut pinged) = (Instant::now(), None::<Instant>);
+    send(Msg::Ping(NOTICES))?;
+    while start.elapsed().as_secs() < seconds {
+        match rx.recv()? {
+            Msg::Frame(f) => send(Msg::Ack(f.id))?,
+            Msg::Blocked(v) => println!("blocked {v} after {:.1} s", start.elapsed().as_secs_f64()),
+            _ => {}
+        }
+        if pinged.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
+            send(Msg::Ping(0))?;
+            pinged = Some(Instant::now());
+        }
+    }
+    Ok(())
+}
+
 fn hold(me: &Identity, addr: &str) -> Result<()> {
     let (tx, mut rx, _) = open(me, addr)?;
     tx.lock().unwrap().send(&Msg::Key { scan: 0x76, extended: false, down: true })?;
@@ -403,6 +423,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ["get", addr, dir] => get(&me, addr, dir, None)?,
         ["get", addr, dir, mbps] => get(&me, addr, dir, Some(mbps.parse()?))?,
         ["put", addr, path] => put(&me, addr, path)?,
+        ["watch", addr, seconds] => watch(&me, addr, seconds.parse()?)?,
         ["hold", addr] => hold(&me, addr)?,
         _ => return Err("usage: pair ADDR CODE | run ADDR LABEL SECONDS [MBPS] | input ADDR".into()),
     }

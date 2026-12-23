@@ -25,6 +25,7 @@ Assert-That 'it listens for the Mac' (Get-NetTCPConnection -State Listen -LocalP
 Invoke-Silently $Setup
 Assert-That 'updating closes the running app' $p.HasExited
 $p = Start-Deskwire
+if (-not (Test-Path $run)) { New-Item $run | Out-Null }
 New-ItemProperty $run -Name Deskwire -Value "`"$dir\Deskwire.exe`" --hidden" -Force | Out-Null
 Invoke-Silently "$dir\unins000.exe"
 # The uninstaller finishes from a copy of itself.

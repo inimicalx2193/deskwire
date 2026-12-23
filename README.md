@@ -57,7 +57,8 @@ shows the progress and says when they can be pasted. Copying something else stop
 
 ### Known limits
 
-- The lock screen, admin prompts and administrator windows cannot be seen or controlled.
+- Admin prompts and the lock screen cannot be seen or controlled. While a window that runs as administrator is in
+  front, Windows ignores the Mac's mouse and keyboard. The Mac shows a message in both cases.
 - Only the first display is shared. No sound. The clipboard carries plain text and files, not pictures.
 - Windows "N" editions need Microsoft's Media Feature Pack.
 - Pointers that invert the colours beneath them are drawn in black.

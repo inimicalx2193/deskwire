@@ -13,6 +13,9 @@ pub fn bad(why: &str) -> Error {
 pub const CLIP_CHUNK: usize = 16 * 1024;
 pub const CLIP_MAX: usize = 8 * 1024 * 1024;
 
+/// A client that understands `Blocked` sends this as a ping.
+pub const NOTICES: u32 = 0x4B43_4C42;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     pub id: u32,
@@ -62,6 +65,9 @@ pub enum Msg {
     FilesEnd(bool),
     FileAck(u32),
     FilesTooBig(u64),
+    /// Host to client: whether Windows ignores the client's input. 0 is no, 1 an
+    /// administrator window in front, 2 an admin prompt or the lock screen.
+    Blocked(u8),
 }
 
 struct Out(Vec<u8>);
@@ -230,6 +236,10 @@ impl Msg {
                 o.u8(41);
                 o.u64(*n);
             }
+            Msg::Blocked(v) => {
+                o.u8(42);
+                o.u8(*v);
+            }
         }
         o.0
     }
@@ -284,6 +294,7 @@ impl Msg {
             39 => Msg::FilesEnd(i.flag()?),
             40 => Msg::FileAck(i.u32()?),
             41 => Msg::FilesTooBig(i.u64()?),
+            42 => Msg::Blocked(i.u8()?),
             _ => return Err(bad("unknown message")),
         };
         if i.0.is_empty() { Ok(m) } else { Err(bad("extra bytes after message")) }
@@ -358,6 +369,7 @@ mod tests {
             Msg::FilesEnd(true),
             Msg::FileAck(5),
             Msg::FilesTooBig(1 << 40),
+            Msg::Blocked(2),
         ]
     }
 

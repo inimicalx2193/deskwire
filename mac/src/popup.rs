@@ -1,6 +1,6 @@
-//! A small panel in the corner of the screen that shows file copies. It stays
-//! above other apps, as people often switch to Finder while they wait, and it
-//! never takes clicks or the keyboard.
+//! A small panel in the corner of the screen, for file copies and for telling
+//! people why input does nothing. It stays above other apps, as people often
+//! switch to Finder while they wait, and it never takes clicks or the keyboard.
 
 use objc2::{rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
@@ -19,6 +19,8 @@ pub struct Popup {
     title: Retained<NSTextField>,
     detail: Retained<NSTextField>,
     bar: Retained<NSProgressIndicator>,
+    /// Its place in the corner, counted from the top.
+    place: f64,
     /// A copy is under way.
     busy: Cell<bool>,
     until: Cell<Option<Instant>>,
@@ -29,7 +31,7 @@ fn rect(y: f64, height: f64) -> NSRect {
 }
 
 impl Popup {
-    pub fn new(mtm: MainThreadMarker) -> Self {
+    pub fn new(mtm: MainThreadMarker, place: f64) -> Self {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT));
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(NSPanel::alloc(mtm), frame, style, NSBackingStoreType::Buffered, false);
@@ -67,7 +69,7 @@ impl Popup {
         back.addSubview(&detail);
         back.addSubview(&bar);
         panel.setContentView(Some(&back));
-        Self { panel, title, detail, bar, busy: Cell::new(false), until: Cell::new(None) }
+        Self { panel, title, detail, bar, place, busy: Cell::new(false), until: Cell::new(None) }
     }
 
     fn show(&self, over: &NSWindow, title: &str, detail: &str, seconds: u64) {
@@ -79,7 +81,7 @@ impl Popup {
             if let Some(s) = over.screen().or_else(|| NSScreen::mainScreen(over.mtm())) {
                 let f = s.visibleFrame();
                 let x = f.origin.x + f.size.width - WIDTH - MARGIN;
-                let y = f.origin.y + f.size.height - HEIGHT - MARGIN;
+                let y = f.origin.y + f.size.height - (HEIGHT + MARGIN) * (self.place + 1.0);
                 self.panel.setFrameOrigin(NSPoint::new(x, y));
             }
             self.panel.orderFrontRegardless();

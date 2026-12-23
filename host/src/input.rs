@@ -1,5 +1,6 @@
 //! Replays the client's mouse and keyboard on this computer.
 
+use crate::blocked;
 use deskwire_core::wire::Msg;
 use std::collections::HashSet;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -9,6 +10,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub struct Input {
     keys: HashSet<(u8, bool)>,
     buttons: HashSet<u8>,
+    /// Released while Windows was ignoring input, so still down for Windows.
+    lost_keys: HashSet<(u8, bool)>,
+    lost_buttons: HashSet<u8>,
 }
 
 fn send(events: &[INPUT]) {
@@ -51,7 +55,19 @@ pub fn release_modifiers() -> bool {
 }
 
 impl Input {
-    /// `w` and `h` are the screen size that mouse positions refer to.
+    /// Repeats releases that Windows ignored, once it listens again. Call it
+    /// often: the client sends something at least every second.
+    pub fn recover(&mut self) {
+        if self.lost_keys.is_empty() && self.lost_buttons.is_empty() || blocked::now() != blocked::NO {
+            return;
+        }
+        for (scan, extended) in std::mem::take(&mut self.lost_keys) {
+            self.key(scan, extended, false);
+        }
+        for b in std::mem::take(&mut self.lost_buttons) {
+            self.button(b, false);
+        }
+    }    /// `w` and `h` are the screen size that mouse positions refer to.
     pub fn handle(&mut self, m: &Msg, w: usize, h: usize) {
         match *m {
             Msg::MouseMove { x, y } => {
@@ -94,8 +110,12 @@ impl Input {
         };
         if down {
             self.buttons.insert(button);
+            self.lost_buttons.remove(&button);
         } else {
             self.buttons.remove(&button);
+            if blocked::now() != blocked::NO {
+                self.lost_buttons.insert(button);
+            }
         }
         send(&[mouse(flags, 0, 0, data)]);
     }
@@ -107,8 +127,12 @@ impl Input {
         }
         if down {
             self.keys.insert((scan, extended));
+            self.lost_keys.remove(&(scan, extended));
         } else {
             self.keys.remove(&(scan, extended));
+            if blocked::now() != blocked::NO {
+                self.lost_keys.insert((scan, extended));
+            }
             f |= KEYEVENTF_KEYUP;
         }
         send(&[key(scan as u16, f)]);

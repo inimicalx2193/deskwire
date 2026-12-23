@@ -42,6 +42,9 @@ struct Ui {
     _delegate: Retained<Delegate>,
     menu_bar: MenuBar,
     popup: Popup,
+    /// Shown while Windows ignores input, for the reason in `blocked`.
+    notice: Popup,
+    blocked: Cell<u8>,
     /// Close the window once it has left full screen.
     closing: Cell<bool>,
     host: Cell<(u16, u16)>,
@@ -452,6 +455,25 @@ pub fn hide_copy() {
 pub fn copy_disconnected() {
     on_main(|ui| ui.popup.disconnected(&ui.window));
 }
+
+pub fn set_blocked(why: u8) {
+    on_main(move |ui| {
+        ui.blocked.set(why);
+        show_blocked(ui);
+    });
+}
+
+/// Explains why input does nothing, but only while Deskwire is in use.
+fn show_blocked(ui: &Ui) {
+    let (title, detail) = match ui.blocked.get() {
+        _ if !ui.window.isKeyWindow() => return ui.notice.hide(),
+        0 => return ui.notice.hide(),
+        1 => ("An administrator window is in front", "Windows won't let Deskwire control it. Switch to another window on the Windows computer."),
+        _ => ("Windows needs you at the computer", "It is locked or showing an admin prompt, which Deskwire cannot control."),
+    };
+    ui.notice.finish(&ui.window, title, detail);
+}
+
 /// Puts received files on the clipboard, ready to paste in Finder.
 pub fn set_copied_files(paths: Vec<PathBuf>) {
     on_main(move |ui| {
@@ -656,7 +678,9 @@ fn build(mtm: MainThreadMarker, delegate: Retained<Delegate>) -> Ui {
         layer,
         _delegate: delegate,
         menu_bar,
-        popup: Popup::new(mtm),
+        popup: Popup::new(mtm, 0.0),
+        notice: Popup::new(mtm, 1.0),
+        blocked: Cell::new(0),
         closing: Cell::new(false),
         host: Cell::new((1920, 1080)),
         held: RefCell::default(),
@@ -707,6 +731,7 @@ pub fn run() {
     let poll = RcBlock::new(|_: NonNull<NSTimer>| {
         with_ui(share_clipboard);
         with_ui(|ui| ui.popup.tick());
+        with_ui(show_blocked);
     });
     let _timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, true, &poll) };
 

@@ -1,6 +1,7 @@
 //! One connected client: screen out, input in, clipboard both ways.
 
 use crate::{
+    blocked,
     capture::Capture,
     clipboard,
     input::Input,
@@ -11,7 +12,7 @@ use deskwire_core::{
     planner::{pack, Planner},
     secure::{Receiver, Sender},
     segments::hash_frame,
-    wire::{clip_messages, ClipJoin, Frame, Msg, Result},
+    wire::{clip_messages, ClipJoin, Frame, Msg, Result, NOTICES},
 };
 use std::{
     collections::VecDeque,
@@ -90,6 +91,8 @@ struct Shared {
     /// Held while the clipboard and `own_clip` change together.
     clip_lock: Mutex<()>,
     files: Outbox,
+    /// The client understands `Blocked`.
+    notices: AtomicBool,
 }
 
 impl Shared {
@@ -139,6 +142,7 @@ pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Inbox>) -> Resu
         own_clip: AtomicU32::new(clipboard::version()),
         clip_lock: Mutex::default(),
         files: Outbox::default(),
+        notices: AtomicBool::new(false),
     };
     let part = |name: &'static str, r: Result<()>| {
         if let (Err(e), true) = (&r, sh.open()) {
@@ -152,6 +156,7 @@ pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Inbox>) -> Resu
         s.spawn(move || part("sending", write_loop(sh, tx)));
         s.spawn(move || part("screen", screen_loop(sh, fps).map_err(std::io::Error::other)));
         s.spawn(move || clip_loop(sh));
+        s.spawn(move || blocked_loop(sh));
         s.spawn(move || {
             // Behind the screen in the queue, like copied text.
             let send = |m: Msg| {
@@ -208,7 +213,9 @@ fn read_loop(sh: &Shared, rx: &mut Receiver, to_inbox: mpsc::Sender<Msg>) -> Res
     let mut input = Input::default();
     let mut clip = ClipJoin::default();
     while sh.open() {
-        match rx.recv()? {
+        let m = rx.recv()?;
+        input.recover();
+        match m {
             Msg::Ack(id) => {
                 sh.flow.lock().unwrap().ack(id, Instant::now());
                 sh.acked.notify_all();
@@ -222,6 +229,9 @@ fn read_loop(sh: &Shared, rx: &mut Receiver, to_inbox: mpsc::Sender<Msg>) -> Res
                     sh.files.ready();
                     sh.send(&Msg::FilesOk);
                 }
+                if v == NOTICES {
+                    sh.notices.store(true, Relaxed);
+                }
                 sh.send(&Msg::Pong(v));
             }
             Msg::FileAck(n) => sh.files.confirmed(n),
@@ -231,7 +241,6 @@ fn read_loop(sh: &Shared, rx: &mut Receiver, to_inbox: mpsc::Sender<Msg>) -> Res
             Msg::Clip { last, bytes } => {
                 if let Some(text) = clip.push(last, &bytes)? {
                     sh.set_clipboard(|| clipboard::write(&text));
-
                 }
             }
             m => input.handle(&m, sh.screen.0.load(Relaxed), sh.screen.1.load(Relaxed)),
@@ -293,6 +302,31 @@ fn watch_loop(sh: &Shared, socket: &TcpStream) {
             // Nudges are tiny, so anything larger is part of the frame.
             let waiting = tcp_info(socket).BytesInFlight;
             slow = Some((id, size, sent, if waiting > 1000 { waiting } else { 0 }));
+        }
+    }
+}
+
+/// Tells the client when Windows starts or stops ignoring its input.
+fn blocked_loop(sh: &Shared) {
+    let (mut before, mut logged, mut told) = (blocked::NO, blocked::NO, blocked::NO);
+    while sh.open() {
+        thread::sleep(Duration::from_millis(200));
+        let now = blocked::now();
+        // Two equal answers in a row, to skip windows that only flash by.
+        if std::mem::replace(&mut before, now) != now {
+            continue;
+        }
+        if logged != now {
+            logged = now;
+            crate::log!("{}", match now {
+                blocked::NO => "the client can control this computer again",
+                blocked::ADMIN_WINDOW => "an administrator window is in front, so Windows ignores the client's input",
+                _ => "an admin prompt or the lock screen is showing, so Windows ignores the client's input",
+            });
+        }
+        if told != now && sh.notices.load(Relaxed) {
+            told = now;
+            sh.send(&Msg::Blocked(now));
         }
     }
 }
