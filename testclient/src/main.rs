@@ -4,7 +4,8 @@
 //! deskwire-test run ADDR LABEL SECONDS [Mbit/s limit]
 //! deskwire-test get ADDR FOLDER [Mbit/s limit]   (waits for files copied on the host)
 //! deskwire-test put ADDR PATH   (copies files to the host)
-//! deskwire-test watch ADDR SECONDS   (prints when Windows ignores input)
+//! deskwire-test watch ADDR SECONDS   (prints when Windows ignores input, and pointer changes)
+//! deskwire-test act ADDR FOLDER SECONDS SCANCODE   (presses a key half-way; saves pictures from before it and at the end)
 //! deskwire-test hold ADDR      (holds F24 down until disconnected)
 //! deskwire-test input ADDR     (moves the pointer, presses F24, copies text)
 
@@ -381,6 +382,10 @@ fn watch(me: &Identity, addr: &str, seconds: u64) -> Result<()> {
         match rx.recv()? {
             Msg::Frame(f) => send(Msg::Ack(f.id))?,
             Msg::Blocked(v) => println!("blocked {v} after {:.1} s", start.elapsed().as_secs_f64()),
+            Msg::Pointer { w, h, rgba, .. } => {
+                let count = |c: [u8; 4]| rgba.chunks_exact(4).filter(|p| *p == c).count();
+                println!("pointer {w}x{h}: {} white, {} black after {:.1} s", count([255; 4]), count([0, 0, 0, 255]), start.elapsed().as_secs_f64());
+            }
             _ => {}
         }
         if pinged.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
@@ -388,6 +393,48 @@ fn watch(me: &Identity, addr: &str, seconds: u64) -> Result<()> {
             pinged = Some(Instant::now());
         }
     }
+    Ok(())
+}
+
+/// The picture as a BMP file.
+fn bitmap(c: &Canvas) -> Vec<u8> {
+    let mut b = b"BM".to_vec();
+    for v in [54 + c.px.len() as i32, 0, 54, 40, c.w as i32, -(c.h as i32), 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+        b.extend(v.to_le_bytes());
+    }
+    b.extend(&c.px);
+    b
+}
+
+fn act(me: &Identity, addr: &str, dir: &str, secs: f64, scan: u8) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let dir = PathBuf::from(dir);
+    let (tx, mut rx, socket) = open(me, addr)?;
+    let (mut screen, mut st) = (None::<Screen>, Stats::default());
+    let (start, mut pressed) = (Instant::now(), false);
+    while start.elapsed().as_secs_f64() < secs {
+        match rx.recv()? {
+            Msg::Screen { w, h } => screen = Some(Screen::new(w as usize, h as usize)?),
+            Msg::Frame(f) => {
+                screen.as_mut().ok_or_else(|| bad("frame before screen size"))?.show(&f, &mut st)?;
+                tx.lock().unwrap().send(&Msg::Ack(f.id))?;
+            }
+            _ => {}
+        }
+        if !pressed && start.elapsed().as_secs_f64() > secs / 2.0 {
+            pressed = true;
+            if let Some(s) = &screen {
+                std::fs::write(dir.join("before.bmp"), bitmap(&s.canvas))?;
+            }
+            for down in [true, false] {
+                tx.lock().unwrap().send(&Msg::Key { scan, extended: false, down })?;
+            }
+        }
+    }
+    if let Some(s) = &screen {
+        std::fs::write(dir.join("after.bmp"), bitmap(&s.canvas))?;
+    }
+    let _ = socket.shutdown(Shutdown::Both);
     Ok(())
 }
 
@@ -424,6 +471,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ["get", addr, dir, mbps] => get(&me, addr, dir, Some(mbps.parse()?))?,
         ["put", addr, path] => put(&me, addr, path)?,
         ["watch", addr, seconds] => watch(&me, addr, seconds.parse()?)?,
+        ["act", addr, dir, seconds, scan] => act(&me, addr, dir, seconds.parse()?, u8::from_str_radix(scan, 16)?)?,
         ["hold", addr] => hold(&me, addr)?,
         _ => return Err("usage: pair ADDR CODE | run ADDR LABEL SECONDS [MBPS] | input ADDR".into()),
     }

@@ -91,14 +91,22 @@ fn put(format: u32, head: &[u8], body: &[u16]) -> Result<()> {
     Ok(())
 }
 
-/// Copied files and folders, or None if something else was copied.
+/// Whether files were copied, and not marked as private.
 #[allow(dead_code)] // the test client shares this file
-pub fn read_files() -> Option<Vec<PathBuf>> {
+pub fn has_files() -> bool {
     unsafe {
         let private = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() || IsClipboardFormatAvailable(private).is_ok() {
-            return None;
-        }
+        IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() && IsClipboardFormatAvailable(private).is_err()
+    }
+}
+
+/// Copied files and folders, or None if something else was copied.
+#[allow(dead_code)]
+pub fn read_files() -> Option<Vec<PathBuf>> {
+    if !has_files() {
+        return None;
+    }
+    unsafe {
         let _open = Open::new().ok()?;
         let h = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
         let paths = (0..DragQueryFileW(h, u32::MAX, None)).map(|i| {

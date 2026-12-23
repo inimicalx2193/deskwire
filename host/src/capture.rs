@@ -1,6 +1,7 @@
 //! Desktop and pointer capture through Windows Desktop Duplication.
 
 use deskwire_core::wire::Msg;
+use std::cell::{Cell, RefCell};
 use windows::{
     core::{Error, Interface, Result},
     Win32::{
@@ -22,6 +23,18 @@ pub struct Capture {
     staging: ID3D11Texture2D,
     pub w: usize,
     pub h: usize,
+    /// The pointer, if parts of it invert the screen, as text cursors do.
+    inverting: RefCell<Option<Inverting>>,
+    /// Top left of the pointer's picture.
+    pointer_at: Cell<(i32, i32)>,
+}
+
+struct Inverting {
+    shape: DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    data: Vec<u8>,
+    /// Pixels that invert what is beneath them.
+    at: Vec<(i32, i32)>,
+    white: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +89,8 @@ impl Capture {
             dup,
             w: w as usize,
             h: h as usize,
+            inverting: RefCell::default(),
+            pointer_at: Cell::default(),
         })
     }
 
@@ -93,18 +108,40 @@ impl Capture {
             self.dup.ReleaseFrame()?;
             r?;
         }
+        self.match_background(px, &mut out);
         Ok(out)
+    }
+
+    /// Clients cannot invert the screen, so those parts of the pointer are
+    /// drawn in white on dark backgrounds and in black on light ones.
+    fn match_background(&self, px: &[u8], out: &mut Update) {
+        let mut held = self.inverting.borrow_mut();
+        let Some(p) = held.as_mut() else { return };
+        let Some(light) = brightness(px, self.w, self.h, self.pointer_at.get(), &p.at) else { return };
+        // The gap keeps it from flickering on medium backgrounds.
+        let white = if p.white { light < 140 } else { light < 116 };
+        if white != p.white {
+            p.white = white;
+            out.pointer.extend(pointer_picture(&p.shape, &p.data, white).map(|r| r.0));
+        }
     }
 
     unsafe fn take(&self, info: &DXGI_OUTDUPL_FRAME_INFO, res: Option<IDXGIResource>, force: bool, px: &mut [u8], out: &mut Update) -> Result<()> {
         if info.LastMouseUpdateTime != 0 {
             out.pointer.push(Msg::PointerVisible(info.PointerPosition.Visible.as_bool()));
+            let p = info.PointerPosition.Position;
+            self.pointer_at.set((p.x, p.y));
         }
         if info.PointerShapeBufferSize > 0 {
             let mut buf = vec![0u8; info.PointerShapeBufferSize as usize];
             let (mut used, mut shape) = (0, DXGI_OUTDUPL_POINTER_SHAPE_INFO::default());
             self.dup.GetFramePointerShape(buf.len() as u32, buf.as_mut_ptr() as *mut _, &mut used, &mut shape)?;
-            out.pointer.extend(pointer_picture(&shape, &buf));
+            if let Some((black, at)) = pointer_picture(&shape, &buf, false) {
+                let white = brightness(px, self.w, self.h, self.pointer_at.get(), &at).is_some_and(|light| light < 128);
+                let m = if white { pointer_picture(&shape, &buf, true).map(|r| r.0) } else { Some(black) };
+                out.pointer.extend(m);
+                *self.inverting.borrow_mut() = (!at.is_empty()).then_some(Inverting { shape, data: buf, at, white });
+            }
         }
         if info.LastPresentTime == 0 && !force {
             return Ok(());
@@ -138,9 +175,26 @@ pub fn texture(dev: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, staging:
     Ok(t.unwrap())
 }
 
+/// Average brightness, 0 to 255, of the screen beneath a pointer's pixels.
+fn brightness(px: &[u8], w: usize, h: usize, at: (i32, i32), pixels: &[(i32, i32)]) -> Option<u32> {
+    let (mut sum, mut n) = (0, 0);
+    for (x, y) in pixels.iter().map(|p| (p.0 + at.0, p.1 + at.1)) {
+        if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
+            let c = &px[(y as usize * w + x as usize) * 4..][..3];
+            sum += (c[0] as u32 + c[1] as u32 * 6 + c[2] as u32 * 3) / 10;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum / n)
+}
+
 /// Converts the three Windows pointer formats to plain RGBA. Pixels that
-/// invert the screen have no RGBA equivalent and become black.
-fn pointer_picture(s: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, b: &[u8]) -> Option<Msg> {
+/// invert the screen have no RGBA equivalent: they become white or black, and
+/// their places are returned too.
+fn pointer_picture(s: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, b: &[u8], white: bool) -> Option<(Msg, Vec<(i32, i32)>)> {
+    let ink = if white { [255; 4] } else { [0, 0, 0, 255] };
+    let mut inverting = Vec::new();
+
     let (w, pitch) = (s.Width as usize, s.Pitch as usize);
     let mono = s.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32;
     let masked = s.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32;
@@ -152,13 +206,17 @@ fn pointer_picture(s: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, b: &[u8]) -> Option<Msg>
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {
+            let mut invert = || {
+                inverting.push((x as i32, y as i32));
+                ink
+            };
             let p = if mono {
                 let bit = |row: usize| b[row * pitch + x / 8] >> (7 - x % 8) & 1 == 1;
                 match (bit(y), bit(y + h)) {
                     (false, false) => [0, 0, 0, 255],
                     (false, true) => [255; 4],
                     (true, false) => [0; 4],
-                    (true, true) => [0, 0, 0, 255],
+                    (true, true) => invert(),
                 }
             } else {
                 let c = &b[y * pitch + x * 4..][..4];
@@ -166,14 +224,14 @@ fn pointer_picture(s: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, b: &[u8]) -> Option<Msg>
                     (false, a, _) => [c[2], c[1], c[0], a],
                     (true, 0, _) => [c[2], c[1], c[0], 255],
                     (true, _, [0, 0, 0]) => [0; 4],
-                    (true, _, _) => [0, 0, 0, 255],
+                    (true, _, _) => invert(),
                 }
             };
             rgba.extend(p);
         }
     }
     let hot = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
-    Some(Msg::Pointer { w: w as u16, h: h as u16, hot_x: hot(s.HotSpot.x), hot_y: hot(s.HotSpot.y), rgba })
+    Some((Msg::Pointer { w: w as u16, h: h as u16, hot_x: hot(s.HotSpot.x), hot_y: hot(s.HotSpot.y), rgba }, inverting))
 }
 
 #[cfg(test)]
@@ -184,9 +242,24 @@ mod tests {
     fn monochrome_pointer_is_converted() {
         let s = DXGI_OUTDUPL_POINTER_SHAPE_INFO { Type: 1, Width: 8, Height: 2, Pitch: 1, ..Default::default() };
         // Pixels: black, white, clear, inverted, then clear.
-        let Some(Msg::Pointer { w, h, rgba, .. }) = pointer_picture(&s, &[0b0011_1111, 0b0101_0000]) else { panic!() };
-        assert_eq!((w, h), (8, 1));
-        assert_eq!(rgba[..16], [0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 255]);
-        assert!(pointer_picture(&s, &[0]).is_none());
+        for (white, ink) in [(false, [0, 0, 0, 255]), (true, [255; 4])] {
+            let Some((Msg::Pointer { w, h, rgba, .. }, at)) = pointer_picture(&s, &[0b0011_1111, 0b0101_0000], white) else { panic!() };
+            assert_eq!((w, h), (8, 1));
+            assert_eq!(rgba[..12], [0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0]);
+            assert_eq!(rgba[12..16], ink);
+            assert_eq!(at, [(3, 0)]);
+        }
+        assert!(pointer_picture(&s, &[0], false).is_none());
+    }
+
+    #[test]
+    fn brightness_is_taken_beneath_the_pointer() {
+        // Two rows of four pixels: the right half is white.
+        let px: Vec<u8> = (0..8).flat_map(|i| [if i % 4 > 1 { 255 } else { 0 }; 4]).collect();
+        let at = [(0, 0), (0, 1)];
+        assert_eq!(brightness(&px, 4, 2, (1, 0), &at), Some(0));
+        assert_eq!(brightness(&px, 4, 2, (2, 0), &at), Some(255));
+        assert_eq!(brightness(&px, 4, 2, (2, 1), &at), Some(255));
+        assert_eq!(brightness(&px, 4, 2, (-1, 0), &at), None);
     }
 }

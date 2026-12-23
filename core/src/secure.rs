@@ -10,7 +10,7 @@ use blake2::{Blake2s256, Digest};
 use snow::{Builder, HandshakeState, StatelessTransportState};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Error, ErrorKind, Read, Write},
     net::{IpAddr, TcpStream},
     path::{Path, PathBuf},
     sync::Arc,
@@ -223,7 +223,9 @@ pub fn pair(mut s: TcpStream, me: &Identity, code: &str) -> Result<Key> {
     Ok(k)
 }
 
-/// Client side: opens a session with an already paired host.
+/// Client side: opens a session with an already paired host. The error is
+/// `PermissionDenied` if the host hangs up instead of answering, as it does
+/// when it does not know this device, or has new keys itself.
 pub fn connect(mut s: TcpStream, me: &Identity, host: &Key) -> Result<(Sender, Receiver)> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -231,7 +233,12 @@ pub fn connect(mut s: TcpStream, me: &Identity, host: &Key) -> Result<(Sender, R
     s.write_all(b"S")?;
     let mut hs = builder(SESSION, me)?.remote_public_key(host).build_initiator().map_err(noise)?;
     send_step(&mut s, &mut hs)?;
-    recv_step(&mut s, &mut hs)?;
+    recv_step(&mut s, &mut hs).map_err(|e| match e.kind() {
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => {
+            Error::new(ErrorKind::PermissionDenied, "that computer does not recognise this one")
+        }
+        _ => e,
+    })?;
     split(s, hs)
 }
 
@@ -379,7 +386,12 @@ mod tests {
         assert!(t.join().unwrap().is_err());
 
         let (s, t) = serve(&host, None);
-        assert!(connect(s, &client, &host.public).is_err());
+        assert_eq!(connect(s, &client, &host.public).err().unwrap().kind(), ErrorKind::PermissionDenied);
+        assert!(t.join().unwrap().is_err());
+
+        // The same when the host has new keys.
+        let (s, t) = serve(&host, None);
+        assert_eq!(connect(s, &client, &identity("h3").public).err().unwrap().kind(), ErrorKind::PermissionDenied);
         assert!(t.join().unwrap().is_err());
         assert!(host.trusted().is_empty() && client.trusted().is_empty());
     }

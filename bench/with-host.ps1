@@ -1,9 +1,9 @@
 # Starts a host on the loopback address, runs client commands, stops the host.
-param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][scriptblock]$Do)
+param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][scriptblock]$Do, [string]$HostArgs)
 $addr = '127.0.0.1:47811'
 $client = "$Bin\deskwire-test.exe"
 $env:DESKWIRE_HOME = "$Work\dw-host"
-$h = Start-Process "$Bin\deskwire-host.exe" -ArgumentList "--bind $addr --pair" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Work\host.out" -RedirectStandardError "$Work\host.err"
+$h = Start-Process "$Bin\deskwire-host.exe" -ArgumentList "--bind $addr --pair $HostArgs" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Work\host.out" -RedirectStandardError "$Work\host.err"
 try {
     Start-Sleep -Milliseconds 700
     $env:DESKWIRE_HOME = "$Work\dw-client"

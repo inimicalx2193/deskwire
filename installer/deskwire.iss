@@ -48,6 +48,22 @@ Filename: "{app}\Deskwire.exe"; Parameters: "--quit"; RunOnceId: "Quit"
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
+{ The app adds the service when the user turns it on. Changing it needs an
+  administrator, so Windows asks. }
+procedure ChangeService(Option: String);
+var
+  Code: Integer;
+begin
+  if RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\Deskwire') then
+    ShellExec('runas', ExpandConstant('{app}\Deskwire.exe'), Option, '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssPostInstall then
+    ChangeService('--service-on');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -62,6 +78,8 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Value: String;
 begin
+  if Step = usUninstall then
+    ChangeService('--service-off');
   if (Step = usUninstall) and RegQueryStringValue(HKCU, RunKey, 'Deskwire', Value) then
     if Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Value)) > 0 then
       RegDeleteValue(HKCU, RunKey, 'Deskwire');

@@ -84,8 +84,9 @@ Applications. macOS blocks it the first time: open it once, then go to **System 
 Security** and choose **Open Anyway**. Allow local network access when it asks.
 
 **To connect them**, click **Pair a device** in Deskwire on Windows. On the Mac, enter the address and code it
-shows. You only need to do this once. To pair with another computer, choose **Forget This Computer and Quit**
-in the Mac's Deskwire menu.
+shows. You only need to do this once. If the Windows computer no longer recognises the Mac, the Mac asks for a new
+code by itself. To pair with another computer, choose **Forget This Computer and Quit** under the Deskwire icon in
+the Mac's menu bar.
 
 ## Use
 
@@ -104,6 +105,16 @@ On Windows, closing the window keeps Deskwire running, with an icon near the clo
 can be connected at a time; a new one replaces it. **Show log** shows recent events, which are also saved to
 `%USERPROFILE%\.deskwire\log.txt`.
 
+### Task Manager, admin prompts and the lock screen
+
+Windows does not let ordinary programs control these. To use them from the Mac, tick **Also control Task Manager,
+admin prompts and the lock screen** in Deskwire on Windows, at that computer. Windows asks for permission, and you
+pair the Mac again, once.
+
+This adds a Windows service that has full rights over the computer and starts with it, even before anyone signs
+in. **A paired Mac can then approve admin prompts**, so pair only devices you trust. Closing Deskwire on Windows no
+longer stops connections; untick the option to remove the service.
+
 ### Copying text and files
 
 Copy on either computer and paste on the other. Files are sent as soon as they are copied. A pop-up on the Mac
@@ -118,11 +129,13 @@ shows the progress and says when they can be pasted. Copying something else stop
 
 ### Known limits
 
-- Admin prompts and the lock screen cannot be seen or controlled. While a window that runs as administrator is in
-  front, Windows ignores the Mac's mouse and keyboard. The Mac shows a message in both cases.
+- Without the option above, admin prompts and the lock screen cannot be seen or controlled, and Windows ignores the
+  Mac while a window that runs as administrator is in front. The Mac shows a message in these cases.
+- Ctrl+Alt+Del cannot be sent.
 - Only the first display is shared. No sound. The clipboard carries plain text and files, not pictures.
 - Windows "N" editions need Microsoft's Media Feature Pack.
-- Pointers that invert the colours beneath them are drawn in black.
+- Pointers that invert the colours beneath them, such as the text cursor, are drawn in white or black to suit the
+  background.
 
 ### Remove it
 
@@ -133,6 +146,11 @@ in a `.deskwire` folder in your home folder; delete that too to forget all pairi
 
 Everything goes over one TCP connection to port 47800, encrypted with the Noise protocol. Windows ignores
 addresses outside the local network.
+
+The optional service runs with the system's rights, network connection included. Its program, keys and list of paired
+devices are where only administrators can change them, and pairing a device with it needs an administrator. This
+keeps other programs on the computer from using Deskwire to gain rights. It uses the
+clipboard and copied files with only the signed-in user's rights.
 
 ## Build
 
@@ -167,7 +185,9 @@ To check the Mac code for errors on Windows, without linking it:
 
     bench\run.ps1 -Bin <folder with the built programs> -Work <temporary folder>
     bench\test-app.ps1 -Bin <the same> -Work <the same>    # clicks through the app window
-    bench\test-files.ps1 -Bin <the same> -Work <the same>    # copies files both ways
+    installer\test-service.ps1 -Bin <the same> -Work <the same>    # as administrator; adds and removes the service
+    bench\test-files.ps1 -Bin <the same> -Work <the same>    # copies files both ways; -Helper does it as the service does
+    bench\test-pointer.ps1 -Bin <the same> -Work <the same>    # checks the text cursor's colour
     bench\test-stuck-keys.ps1 -Bin <the same> -Work <the same>    # after run.ps1, which makes its keys
     cargo test -- --ignored    # also tests the video encoder
 

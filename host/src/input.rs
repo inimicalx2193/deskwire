@@ -1,6 +1,6 @@
 //! Replays the client's mouse and keyboard on this computer.
 
-use crate::blocked;
+use crate::{blocked, desktop};
 use deskwire_core::wire::Msg;
 use std::collections::HashSet;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -44,6 +44,7 @@ pub fn release_modifiers() -> bool {
         (VK_RWIN, 0x5C, true),
     ];
     let mut any = false;
+    let _ = desktop::follow();
     for (vk, scan, extended) in keys {
         if unsafe { GetAsyncKeyState(vk.0 as i32) } < 0 {
             let ext = if extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
@@ -67,8 +68,12 @@ impl Input {
         for b in std::mem::take(&mut self.lost_buttons) {
             self.button(b, false);
         }
-    }    /// `w` and `h` are the screen size that mouse positions refer to.
+    }
+
+    /// `w` and `h` are the screen size that mouse positions refer to.
     pub fn handle(&mut self, m: &Msg, w: usize, h: usize) {
+        // On failure, the input goes where the last one went.
+        let _ = desktop::follow();
         match *m {
             Msg::MouseMove { x, y } => {
                 // Windows wants 0..65535 across the screen; aim mid-pixel.
@@ -141,6 +146,7 @@ impl Input {
 
 impl Drop for Input {
     fn drop(&mut self) {
+        let _ = desktop::follow();
         for (scan, extended) in self.keys.clone() {
             self.key(scan, extended, false);
         }

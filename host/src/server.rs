@@ -1,6 +1,6 @@
 //! Accepts connections, pairs new devices and runs one session at a time.
 
-use crate::{input, log, logbook, session};
+use crate::{control::Status, input, log, logbook, service, session};
 use deskwire_core::{
     files::Inbox,
     secure::{accept, is_local, new_code, Accepted, Identity, Receiver, Sender},
@@ -28,7 +28,7 @@ struct Pairing {
     tries: u32,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Device {
     pub addr: SocketAddr,
     /// Local time it connected.
@@ -49,7 +49,8 @@ pub struct Server {
     turn: Mutex<()>,
     waiting: AtomicUsize,
     /// Outlives sessions, so received files can be pasted after a dropout.
-    inbox: Mutex<Inbox>,
+    /// The service makes it once someone is signed in.
+    inbox: Mutex<Option<Inbox>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -58,6 +59,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The folder with this computer's keys and log.
 pub fn home() -> PathBuf {
+    if service::active() {
+        return service::data();
+    }
     match std::env::var_os("DESKWIRE_HOME") {
         Some(d) => d.into(),
         None => PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".deskwire"),
@@ -80,7 +84,7 @@ impl Server {
             active: Mutex::default(),
             turn: Mutex::default(),
             waiting: AtomicUsize::new(0),
-            inbox: Mutex::new(Inbox::new(home().join("received"))),
+            inbox: Mutex::new((!service::active()).then(|| Inbox::new(home().join("received")))),
         });
         log!("listening on {}", server.addr);
         if input::release_modifiers() {
@@ -89,6 +93,16 @@ impl Server {
         let s = server.clone();
         thread::spawn(move || s.listen(listener));
         Ok(server)
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            addr: Some(self.addr),
+            devices: self.devices(),
+            pairing: self.pairing().map(|(code, left)| (left.as_secs(), Some(code))),
+            just_paired: self.just_paired(),
+            paired: self.me.trusted().len(),
+        }
     }
 
     pub fn has_paired_devices(&self) -> bool {

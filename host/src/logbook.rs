@@ -20,6 +20,16 @@ struct Book {
     file: Option<File>,
 }
 
+impl Book {
+    fn push(&mut self, line: String) {
+        self.lines.push_back(line);
+        self.total += 1;
+        if self.lines.len() > KEEP {
+            self.lines.pop_front();
+        }
+    }
+}
+
 static BOOK: Mutex<Book> = Mutex::new(Book { lines: VecDeque::new(), total: 0, file: None });
 
 #[macro_export]
@@ -40,11 +50,13 @@ pub fn add(text: String) {
     if let Some(f) = &mut b.file {
         let _ = writeln!(f, "{:04}-{:02}-{:02} {} {text}", t.wYear, t.wMonth, t.wDay, clock());
     }
-    b.lines.push_back(format!("{}  {text}", clock()));
-    b.total += 1;
-    if b.lines.len() > KEEP {
-        b.lines.pop_front();
-    }
+    b.push(format!("{}  {text}", clock()));
+}
+
+/// Adds a line from the service's log, which has its time already.
+pub fn show(line: String) {
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
+    b.push(line);
 }
 
 /// Also writes to `path` from now on, starting over once it is large.

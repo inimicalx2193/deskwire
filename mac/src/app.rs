@@ -9,7 +9,7 @@ use block2::RcBlock;
 use deskwire_core::{
     files::{size_text, worth_sending},
     input_map::{modifier_bit, scan_code, to_host, Held, Wheel, CAPS_LOCK},
-    secure::{pair, Identity},
+    secure::{pair, Identity, Key},
     wire::{clip_messages, Msg},
     PORT,
 };
@@ -25,6 +25,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     path::PathBuf,
     ptr::{null_mut, NonNull},
+    sync::mpsc,
 };
 
 pub struct Pointer {
@@ -468,8 +469,8 @@ fn show_blocked(ui: &Ui) {
     let (title, detail) = match ui.blocked.get() {
         _ if !ui.window.isKeyWindow() => return ui.notice.hide(),
         0 => return ui.notice.hide(),
-        1 => ("An administrator window is in front", "Windows won't let Deskwire control it. Switch to another window on the Windows computer."),
-        _ => ("Windows needs you at the computer", "It is locked or showing an admin prompt, which Deskwire cannot control."),
+        1 => ("An administrator window is in front", "Deskwire can't control it yet. To allow that, open Deskwire on the Windows computer and turn on control of Task Manager."),
+        _ => ("Windows needs you at the computer", "It is locked or showing an admin prompt. To control those from here, turn that on in Deskwire on Windows."),
     };
     ui.notice.finish(&ui.window, title, detail);
 }
@@ -532,8 +533,8 @@ fn identity() -> std::io::Result<Identity> {
     Identity::load(&home())
 }
 
-/// Asks for the address and pairing code. None means the user cancelled.
-fn ask(mtm: MainThreadMarker, note: &str, addr: &str) -> Option<(String, String)> {
+/// Asks for the address and pairing code. None means the user chose `cancel`.
+fn ask(mtm: MainThreadMarker, note: &str, addr: &str, cancel: &NSString) -> Option<(String, String)> {
     let field = |text: &str, hint: &str, y: f64| {
         let f = NSTextField::textFieldWithString(&NSString::from_str(text), mtm);
         f.setPlaceholderString(Some(&NSString::from_str(hint)));
@@ -548,20 +549,47 @@ fn ask(mtm: MainThreadMarker, note: &str, addr: &str) -> Option<(String, String)
     alert.setMessageText(ns_string!("Connect to your Windows computer"));
     alert.setInformativeText(&NSString::from_str(note));
     alert.addButtonWithTitle(ns_string!("Pair"));
-    alert.addButtonWithTitle(ns_string!("Quit"));
+    alert.addButtonWithTitle(cancel);
     alert.setAccessoryView(Some(&both));
     (alert.runModal() == NSAlertFirstButtonReturn).then(|| (a.stringValue().to_string(), c.stringValue().to_string()))
 }
 
 /// Returns the paired host, pairing first if needed.
-fn choose_host(mtm: MainThreadMarker, me: &Identity) -> Option<(String, deskwire_core::secure::Key)> {
+fn choose_host(mtm: MainThreadMarker, me: &Identity) -> Option<(String, Key)> {
     if let Some(h) = me.host() {
         return Some(h);
     }
-    let mut note = String::from("Open Deskwire on the Windows computer and click Pair a device. Then enter the address and code it shows.");
-    let mut last = String::new();
+    let note = "Open Deskwire on the Windows computer and click Pair a device. Then enter the address and code it shows.";
+    pair_with(mtm, me, note.into(), String::new(), ns_string!("Quit"))
+}
+
+/// Waits while the user pairs with a host that no longer knows this Mac.
+/// Returns None if they cancelled, which also closes the window. Not for the
+/// main thread.
+pub fn pair_again(me: Identity, addr: String) -> Option<(String, Key)> {
+    let (tx, rx) = mpsc::channel();
+    on_main(move |ui| {
+        release_keys(ui);
+        // The old picture would look as if it were still live.
+        unsafe { ui.layer.setContents(None) };
+        let note = "The Windows computer no longer recognises this Mac, so they need pairing again. This happens once after \
+            you turn control of Task Manager on or off. On the Windows computer, open Deskwire and click Pair a device. Then enter the code it shows.";
+        let short = addr.strip_suffix(&format!(":{PORT}")).unwrap_or(&addr).to_string();
+        let new = pair_with(ui.window.mtm(), &me, note.into(), short, ns_string!("Cancel"));
+        if new.is_none() {
+            // Leaving full screen takes a moment, so stop connecting first.
+            net::set_wanted(false);
+            close_window(ui);
+        }
+        let _ = tx.send(new);
+    });
+    rx.recv().ok().flatten()
+}
+
+/// Asks until pairing works or the user gives up.
+fn pair_with(mtm: MainThreadMarker, me: &Identity, mut note: String, mut last: String, cancel: &NSString) -> Option<(String, Key)> {
     loop {
-        let (addr, code) = ask(mtm, &note, &last)?;
+        let (addr, code) = ask(mtm, &note, &last, cancel)?;
         last = addr.trim().to_string();
         let full = if last.contains(':') { last.clone() } else { format!("{last}:{PORT}") };
         match net::dial(&full).and_then(|s| pair(s, me, &code)).and_then(|k| me.set_host(&full, &k).map(|_| k)) {
@@ -643,6 +671,7 @@ fn menu_bar(mtm: MainThreadMarker, delegate: &Delegate) -> MenuBar {
     let disconnect = add(ns_string!("Disconnect"), Some(sel!(disconnect:)));
     disconnect.setEnabled(false);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    add(ns_string!("Forget This Computer and Quit"), Some(sel!(forgetHost:)));
     let quit = add(ns_string!("Quit Deskwire"), Some(sel!(terminate:)));
     unsafe { quit.setTarget(Some(&NSApplication::sharedApplication(mtm))) };
     item.setMenu(Some(&menu));

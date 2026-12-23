@@ -19,6 +19,10 @@ pub const SECURE_SCREEN: u8 = 2;
 
 /// What is blocking input at this moment.
 pub fn now() -> u8 {
+    // The service can use every window and desktop.
+    if crate::service::active() {
+        return NO;
+    }
     unsafe {
         match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
             Ok(d) => drop(CloseDesktop(d)),

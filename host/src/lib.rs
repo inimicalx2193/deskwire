@@ -3,9 +3,14 @@
 
 pub mod blocked;
 pub mod capture;
+pub mod clip;
 pub mod clipboard;
+pub mod control;
+pub mod desktop;
 pub mod input;
 pub mod logbook;
 pub mod server;
+pub mod service;
 pub mod session;
+pub mod user;
 pub mod video;

@@ -3,7 +3,7 @@
 //! Usage: deskwire-host [--bind ADDR:PORT] [--fps N] [--pair]
 
 use deskwire_core::PORT;
-use deskwire_host::server::Server;
+use deskwire_host::{clip, server::Server};
 use std::sync::{Arc, OnceLock};
 use windows::Win32::{Foundation::BOOL, System::Console::SetConsoleCtrlHandler};
 
@@ -27,6 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--bind" => bind = args.next().ok_or("--bind needs an address")?,
             "--fps" => fps = args.next().ok_or("--fps needs a number")?.parse::<u32>()?.clamp(1, 240),
             "--pair" => pair = true,
+            // Handles the clipboard as the service does, for tests.
+            "--clipboard-helper" => clip::TEST_HELPER.store(true, std::sync::atomic::Ordering::SeqCst),
+            "--clipboard" => return Ok(clip::run_helper()),
             _ => return Err("usage: deskwire-host [--bind ADDR:PORT] [--fps N] [--pair]".into()),
         }
     }

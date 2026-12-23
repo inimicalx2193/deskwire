@@ -38,6 +38,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'the installer was not made' }
       - name: Try the installer
         run: installer\test-setup.ps1 -Setup dist\Deskwire-Setup.exe
+      - name: Try the service
+        run: |
+          cargo "+$env:TOOLCHAIN" build --release --locked -p deskwire-test
+          installer\test-service.ps1 -Bin C:\t\release -Work "$env:RUNNER_TEMP\service"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -78,5 +82,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd files && sha256sum Deskwire-Setup.exe Deskwire.dmg > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Deskwire ${GITHUB_REF_NAME#v}" \
-            --notes-file .github/release-notes.md files/Deskwire-Setup.exe files/Deskwire.dmg files/SHA256SUMS.txt
+          files="files/Deskwire-Setup.exe files/Deskwire.dmg files/SHA256SUMS.txt"
+          # A tag that moved refreshes its draft. A published release is never changed.
+          case "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || true)" in
+            true) gh release upload "$GITHUB_REF_NAME" --clobber $files
+                  gh release edit "$GITHUB_REF_NAME" --draft --notes-file .github/release-notes.md ;;
+            false) echo "$GITHUB_REF_NAME is already published"; exit 1 ;;
+            *) gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Deskwire ${GITHUB_REF_NAME#v}" \
+                 --notes-file .github/release-notes.md $files ;;
+          esac

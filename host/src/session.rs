@@ -3,8 +3,11 @@
 use crate::{
     blocked,
     capture::Capture,
-    clipboard,
+    clip::{Clip, Copied},
+    desktop,
     input::Input,
+    server::home,
+    service, user,
     video::Encoder,
 };
 use deskwire_core::{
@@ -18,8 +21,9 @@ use std::{
     collections::VecDeque,
     net::{Shutdown, TcpStream},
     os::windows::io::AsRawSocket,
+    path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc, Condvar, Mutex,
     },
     thread,
@@ -86,10 +90,7 @@ struct Shared {
     closed: AtomicBool,
     refresh: AtomicBool,
     screen: (AtomicUsize, AtomicUsize),
-    /// Clipboard version we set ourselves, so it is not echoed back.
-    own_clip: AtomicU32,
-    /// Held while the clipboard and `own_clip` change together.
-    clip_lock: Mutex<()>,
+    clip: Clip,
     files: Outbox,
     /// The client understands `Blocked`.
     notices: AtomicBool,
@@ -109,15 +110,7 @@ impl Shared {
         drop(self.out.lock().unwrap());
         self.queued.notify_all();
         self.files.close();
-    }
-
-    /// Changes the clipboard without sending the change back.
-    fn set_clipboard(&self, write: impl FnOnce() -> windows::core::Result<()>) {
-        let _held = self.clip_lock.lock().unwrap();
-        if let Err(e) = write() {
-            crate::log!("clipboard: {e}");
-        }
-        self.own_clip.store(clipboard::version(), Relaxed);
+        self.clip.close();
     }
 
     fn open(&self) -> bool {
@@ -125,8 +118,29 @@ impl Shared {
     }
 }
 
+/// Runs `f` with the signed-in user's rights and their Deskwire folder. The
+/// service waits for someone to sign in: with its own rights, copying would
+/// reach files that the user may not open.
+fn as_user(sh: &Shared, what: &str, f: impl FnOnce(PathBuf)) {
+    if !service::active() {
+        return f(home());
+    }
+    let mut told = false;
+    while sh.open() {
+        match user::become_user() {
+            Ok(u) => return f(u.profile.join(".deskwire")),
+            Err(e) if !told => {
+                told = true;
+                crate::log!("{what} waits until someone is signed in ({e})");
+            }
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
 /// Runs until the client leaves.
-pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Inbox>) -> Result<()> {
+pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Option<Inbox>>) -> Result<()> {
     let socket = tx.socket()?;
     socket.set_read_timeout(Some(SILENCE))?;
     socket.set_write_timeout(Some(SILENCE))?;
@@ -139,8 +153,7 @@ pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Inbox>) -> Resu
         closed: AtomicBool::new(false),
         refresh: AtomicBool::new(false),
         screen: (AtomicUsize::new(1), AtomicUsize::new(1)),
-        own_clip: AtomicU32::new(clipboard::version()),
-        clip_lock: Mutex::default(),
+        clip: Clip::new(),
         files: Outbox::default(),
         notices: AtomicBool::new(false),
     };
@@ -163,27 +176,29 @@ pub fn run(tx: Sender, mut rx: Receiver, fps: u32, inbox: &Mutex<Inbox>) -> Resu
                 sh.out.lock().unwrap().1.push_back(m.encode());
                 sh.queued.notify_one();
             };
-            sh.files.run(send, |r| match r {
+            as_user(sh, "copying files from here", |_| sh.files.run(send, |r| match r {
+                Sent::Progress { percent: 0, total } => crate::log!("sending copied files ({})", size_text(total)),
                 Sent::Progress { .. } => {}
                 Sent::Done { items, bytes } => crate::log!("sent {items} copied files and folders ({})", size_text(bytes)),
                 Sent::TooBig(n) => crate::log!("copied files not sent: {} is over the 1 GB limit", size_text(n)),
                 Sent::Cancelled => crate::log!("stopped sending the copied files"),
                 Sent::Failed(e) => crate::log!("copied files not sent: {e}"),
-            });
+            }));
         });
         let (to_inbox, arrived) = mpsc::channel();
-        s.spawn(move || {
+        s.spawn(move || as_user(sh, "copying files to here", |dir| {
             let mut inbox = inbox.lock().unwrap_or_else(|e| e.into_inner());
+            let inbox = inbox.get_or_insert_with(|| Inbox::new(dir.join("received")));
             inbox.run(arrived, |n| sh.send(&Msg::FileAck(n)), |e| match e {
                 Event::Progress { .. } => {}
                 Event::Done(paths) => {
-                    sh.set_clipboard(|| clipboard::write_files(&paths));
+                    sh.clip.set(Copied::Files(paths));
                     crate::log!("received copied files, ready to paste");
                 }
                 Event::TooBig(n) => crate::log!("files copied on the client not received: {} is over the 1 GB limit", size_text(n)),
                 Event::Failed(e) => crate::log!("files copied on the client not received: {e}"),
             });
-        });
+        }));
         let watched = socket.try_clone();
         s.spawn(move || watched.map(|w| watch_loop(sh, &w)));
         part("receiving", read_loop(sh, &mut rx, to_inbox));
@@ -240,7 +255,7 @@ fn read_loop(sh: &Shared, rx: &mut Receiver, to_inbox: mpsc::Sender<Msg>) -> Res
             }
             Msg::Clip { last, bytes } => {
                 if let Some(text) = clip.push(last, &bytes)? {
-                    sh.set_clipboard(|| clipboard::write(&text));
+                    sh.clip.set(Copied::Text(text));
                 }
             }
             m => input.handle(&m, sh.screen.0.load(Relaxed), sh.screen.1.load(Relaxed)),
@@ -333,35 +348,19 @@ fn blocked_loop(sh: &Shared) {
 
 /// Sends text and files copied on this computer while the client is connected.
 fn clip_loop(sh: &Shared) {
-    let mut seen = clipboard::version();
-    while sh.open() {
-        thread::sleep(Duration::from_millis(100));
-        let held = sh.clip_lock.lock().unwrap();
-        let v = clipboard::version();
-        let own = v == sh.own_clip.load(Relaxed);
-        drop(held);
-        if v == seen {
-            continue;
-        }
-        seen = v;
+    sh.clip.watch(|| sh.open(), |c| match c {
         // Whatever it is, it replaces files copied before.
-        sh.files.cancel();
-        if own {
-            continue;
-        }
-        if let Some(paths) = clipboard::read_files() {
-            sh.files.offer(paths);
-            continue;
-        }
-        if let Some(text) = clipboard::read() {
+        Copied::Changed => sh.files.cancel(),
+        Copied::Files(paths) => sh.files.offer(paths),
+        Copied::Text(text) => {
             let mut q = sh.out.lock().unwrap();
             q.1.extend(clip_messages(&text).iter().map(Msg::encode));
             drop(q);
             sh.queued.notify_one();
         }
-    }
+        Copied::Failed(e) => crate::log!("clipboard: {e}"),
+    });
 }
-
 fn now_us() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
 }
@@ -376,7 +375,7 @@ fn screen_loop(sh: &Shared, fps: u32) -> windows::core::Result<()> {
     let mut told = false;
     while sh.open() {
         // Capture stops at the lock screen, admin prompts and mode changes.
-        let e = match Capture::new() {
+        let e = match desktop::follow().and_then(|_| Capture::new()) {
             Ok(cap) => {
                 told = false;
                 match stream(sh, cap, fps, &mut id) {
@@ -390,7 +389,8 @@ fn screen_loop(sh: &Shared, fps: u32) -> windows::core::Result<()> {
             crate::log!("screen capture paused: {e}");
             told = true;
         }
-        thread::sleep(Duration::from_millis(200));
+        // The service can carry on at once on the new desktop.
+        thread::sleep(Duration::from_millis(if service::active() { 30 } else { 200 }));
     }
     Ok(())
 }

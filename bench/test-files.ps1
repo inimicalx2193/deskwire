@@ -1,6 +1,7 @@
 # Copies real files through the Windows clipboard, in both directions, with the
 # headless client as the other computer. Restores copied text afterwards.
-param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Work)
+# -Helper goes through the clipboard helper, as the Windows service does.
+param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Work, [switch]$Helper)
 $script:bad = 0
 Add-Type -AssemblyName System.Windows.Forms
 function Assert-That($what, $ok) { if ($ok) { "ok    $what" } else { $script:bad++; "FAIL  $what" } }
@@ -70,7 +71,7 @@ $do = {
     Assert-That 'a slow link works too' ("$l" -match 'got ')
     $l | Where-Object { $_ -match ' MB in|ping' }
 }
-try { & (Join-Path $PSScriptRoot 'with-host.ps1') -Bin $Bin -Work $Work -Do $do }
+try { & (Join-Path $PSScriptRoot 'with-host.ps1') -Bin $Bin -Work $Work -Do $do -HostArgs $(if ($Helper) { '--clipboard-helper' }) }
 catch { $script:bad++; "FAIL  the test stopped: $_" }
 finally {
     if ($saved) { Set-Clipboard -Value $saved } else { Set-Clipboard -Value $null }

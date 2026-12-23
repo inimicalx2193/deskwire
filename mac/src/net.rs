@@ -14,6 +14,7 @@ use objc2_io_surface::{
     IOSurfacePropertyKeyPixelFormat, IOSurfacePropertyKeyWidth,
 };
 use std::{
+    io::ErrorKind,
     net::{Shutdown, TcpStream, ToSocketAddrs},
     path::PathBuf,
     ptr::null_mut,
@@ -21,6 +22,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Asks for a new pairing after this many refusals in a row. One alone can
+/// also mean that the host was just closing.
+const REFUSALS: u32 = 3;
 
 static OUT: Mutex<Option<mpsc::Sender<Msg>>> = Mutex::new(None);
 
@@ -74,9 +79,10 @@ pub fn dial(addr: &str) -> Result<TcpStream> {
     TcpStream::connect_timeout(&a, Duration::from_secs(3))
 }
 
-pub fn run(me: Identity, addr: String, host: Key, received: PathBuf) {
+pub fn run(me: Identity, mut addr: String, mut host: Key, received: PathBuf) {
     // Outlives connections, so received files can be pasted after a dropout.
     let inbox = Arc::new(Mutex::new(Inbox::new(received)));
+    let mut refusals = 0;
     loop {
         if !wanted() {
             app::set_status(false, "Not connected".into());
@@ -87,7 +93,13 @@ pub fn run(me: Identity, addr: String, host: Key, received: PathBuf) {
             drop(w);
             app::set_status(false, format!("Connecting to {addr}"));
         }
-        let r = dial(&addr).and_then(|s| connect(s, &me, &host)).and_then(|(tx, rx)| session(tx, rx, &addr, &inbox));
+        let link = dial(&addr).and_then(|s| {
+            let r = connect(s, &me, &host);
+            let refused = r.as_ref().is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+            refusals = if refused { refusals + 1 } else { 0 };
+            r
+        });
+        let r = link.and_then(|(tx, rx)| session(tx, rx, &addr, &inbox));
         *OUT.lock().unwrap() = None;
         *SOCKET.lock().unwrap() = None;
         if let Some(f) = FILES.lock().unwrap().take() {
@@ -95,7 +107,15 @@ pub fn run(me: Identity, addr: String, host: Key, received: PathBuf) {
         }
         app::copy_disconnected();
         app::set_blocked(0);
-        if wanted() {
+        if wanted() && refusals >= REFUSALS {
+            refusals = 0;
+            app::set_status(false, "This Mac needs to be paired again".into());
+            // On Cancel, this stays disconnected until the window is opened.
+            if let Some(new) = app::pair_again(me.clone(), addr.clone()) {
+                (addr, host) = new;
+                app::set_status(false, format!("Connecting to {addr}"));
+            }
+        } else if wanted() {
             let why = r.err().map_or(String::new(), |e| format!(" ({e})"));
             app::set_status(false, format!("Reconnecting to {addr}{why}"));
             thread::sleep(Duration::from_secs(1));
