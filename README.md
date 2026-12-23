@@ -73,7 +73,7 @@ anything. `testclient` and `bench` let you measure it yourself.
 
 ## Install
 
-Get both files from the Releases page.
+Get both files from the [Releases page](https://github.com/inimicalx2193/deskwire/releases/latest).
 
 **On Windows** (10 or 11, 64-bit), run `Deskwire-Setup.exe`. It is not signed with a paid certificate, so
 Windows may say it "protected your PC": choose **More info**, then **Run anyway**. When Windows asks about
