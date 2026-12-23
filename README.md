@@ -1,14 +1,75 @@
 # Deskwire
 
-Use a Windows computer from your Mac, over your own network. Works with Windows Home.
+**A remote desktop made for working with AI agents.** Run your agents on a Windows computer, in WSL, a terminal
+or an editor, and work with them from your Mac as if you were sitting there.
 
-- Quick enough for everyday work: text stays pixel-exact, and video is used only where the screen changes a lot.
-- Copy text and files on one computer and paste them on the other.
-- Private: a one-time code pairs the two computers, everything between them is encrypted, and there is no
-  account or outside server.
+Working with agents is mostly typing prompts, watching output scroll past, reading diffs and checking the result in
+a browser. Deskwire is built around exactly that:
+
+- **Prompts:** what you type goes out as small, exact changes, so it shows up quickly.
+- **Terminal output:** scrolling is sent as "move this area", so long output stays smooth and readable.
+- **Code and diffs:** text ends up pixel-exact, not blurred by video compression.
+- **Checking results:** it shows the whole desktop, so browsers and other apps work too, not only the terminal.
+- **Passing things along:** copy text and files, such as logs or screenshots saved as files, on one computer and
+  paste them on the other.
+
+It works with any agent, because it shares the screen and needs nothing from the agent itself. It runs on Windows
+Home, over your own network. A one-time code pairs the two computers, everything between them is encrypted, and
+there is no account or outside server.
 
 Deskwire is new, and nobody outside the project has reviewed its security. Use it on networks you trust, and
 do not open its port to the internet.
+
+## Why it feels quick
+
+Most remote desktop apps either send the whole screen as video or were designed for many jobs at once. Deskwire
+has its own protocol for one job: working with agents, terminals, editors and browsers on a computer in the same
+network. It looks at what changed and sends each part the cheapest way:
+
+| What changed | What is sent |
+|---|---|
+| Typing, menus, small changes | Only the changed pixels, exactly. No video encoder adds delay or blur. |
+| Scrolling | "Move this area up", plus the new rows |
+| Video, or a whole new page | H.264 from the graphics card, then exact pixels as soon as it settles |
+| The mouse pointer | Nothing for each move. The Mac draws the pointer itself, so it never lags behind your hand. |
+
+It also avoids building up delay:
+
+- **Old frames are skipped, not queued.** At most two frames are on the way at once. When the network slows
+  down, you get fewer frames, but the newest ones.
+- **It adapts with every frame.** Each confirmation from the Mac updates the speed estimate, which decides how
+  much goes as exact pixels and how much as video.
+- **Lost packets are noticed sooner.** If a frame is not confirmed within 30 ms, tiny messages follow it, so the
+  network reports the loss instead of waiting for a timeout of 300 ms or more.
+- **Copies wait their turn.** The screen always goes before copied text and files.
+
+### Compared with others
+
+| | How the screen is sent | Text | Windows Home |
+|---|---|---|---|
+| **Deskwire** | Exact pixels, moves and video, chosen for each area | Exact, or sharpened moments after a big change | Yes |
+| **RustDesk** | Always video | Slightly lossy | Yes |
+| **Sunshine and Moonlight** | Always video, made for games | Slightly lossy; depends on the bitrate | Yes |
+| **VNC** | Changed areas as pictures; varies by app | Exact or lossy, depending on settings | Yes |
+| **Microsoft RDP** | A mix of methods, built into Windows | Sharp | Cannot be connected to |
+
+Others are the better choice for some things. RustDesk works over the internet, and has sound and support for
+several screens. Sunshine is better for games and video. RDP is far more mature. The RustDesk row comes from
+reading the source of version 1.5.5; the others describe how those tools generally work.
+
+### Measurements
+
+On a laptop with a GeForce GTX 1650 Ti, at 1920 x 1080:
+
+| | |
+|---|---|
+| From capturing a change to having the picture ready, in ordinary use | 1.7 ms typical, 5.4 ms for the slowest 5% |
+| Switching browser tabs, until the new page starts to appear | about 100 ms; about 180 ms on a simulated 14 Mbit/s link |
+| Reply time while copying files over that slow link | 39 ms typical, 60 ms at worst |
+
+The test client ran on the same laptop, so these leave out the real network and the Mac's screen. **They have not
+been compared side by side with other apps**, so they show that Deskwire adds little delay, not that it beats
+anything. `testclient` and `bench` let you measure it yourself.
 
 ## Install
 
@@ -68,14 +129,7 @@ shows the progress and says when they can be pasted. Copying something else stop
 On Windows, uninstall Deskwire in Settings. On the Mac, quit it and move it to the Trash. Both keep their keys
 in a `.deskwire` folder in your home folder; delete that too to forget all pairings.
 
-## How it works
-
-1. The screen is compared with what the Mac already shows, in strips 64 pixels wide and one row high.
-2. Strips that only moved (scrolling) are sent as a move.
-3. The rest is sent as exact pixels if that fits the link's current speed.
-4. Otherwise the costliest areas go as H.264, and are replaced with exact pixels once they settle.
-
-At most two frames are on the way at once. On a slow link, frames are skipped rather than queued.
+## Security
 
 Everything goes over one TCP connection to port 47800, encrypted with the Noise protocol. Windows ignores
 addresses outside the local network.
